@@ -24,6 +24,8 @@ export function createDatabase(dbPath) {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       account_number TEXT NOT NULL UNIQUE,
       holder_name TEXT NOT NULL,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
       balance_cents INTEGER NOT NULL CHECK (balance_cents >= 0),
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
@@ -39,6 +41,7 @@ export function createDatabase(dbPath) {
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
 
+    CREATE INDEX IF NOT EXISTS idx_accounts_email ON accounts(email);
     CREATE INDEX IF NOT EXISTS idx_transactions_from_account ON transactions(from_account_id);
     CREATE INDEX IF NOT EXISTS idx_transactions_to_account ON transactions(to_account_id);
     CREATE INDEX IF NOT EXISTS idx_transactions_created_at ON transactions(created_at DESC);

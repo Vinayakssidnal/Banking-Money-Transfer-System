@@ -1,18 +1,30 @@
 import crypto from 'node:crypto';
 import {
+  ConflictError,
   InsufficientFundsError,
   NotFoundError,
+  UnauthorizedError,
   ValidationError,
 } from '../errors.js';
+import { hashPassword, signToken, verifyPassword } from '../utils/auth.js';
 
 function mapAccount(row) {
   return {
     id: row.id,
     accountNumber: row.account_number,
     holderName: row.holder_name,
+    email: row.email,
     balanceCents: row.balance_cents,
     balance: Number((row.balance_cents / 100).toFixed(2)),
     createdAt: row.created_at,
+  };
+}
+
+function mapRecipient(row) {
+  return {
+    id: row.id,
+    accountNumber: row.account_number,
+    holderName: row.holder_name,
   };
 }
 
@@ -34,10 +46,6 @@ function mapTransaction(row) {
   };
 }
 
-/**
- * Converts a dollar amount into integer cents while rejecting NaN, Infinity,
- * or values with more than 2 decimal places to prevent floating-point drift.
- */
 export function toCents(amount, allowZero = false) {
   if (typeof amount !== 'number' || !Number.isFinite(amount)) {
     throw new ValidationError('Amount must be a valid finite number.');
@@ -92,13 +100,17 @@ export class BankService {
     this.db = db;
   }
 
-  listAccounts() {
-    const rows = this.db
-      .prepare(
-        'SELECT id, account_number, holder_name, balance_cents, created_at FROM accounts ORDER BY id DESC',
-      )
-      .all();
-    return rows.map(mapAccount);
+  listRecipients(excludeAccountId) {
+    const rows = excludeAccountId
+      ? this.db
+          .prepare(
+            'SELECT id, account_number, holder_name FROM accounts WHERE id != ? ORDER BY holder_name ASC',
+          )
+          .all(excludeAccountId)
+      : this.db
+          .prepare('SELECT id, account_number, holder_name FROM accounts ORDER BY holder_name ASC')
+          .all();
+    return rows.map(mapRecipient);
   }
 
   getAccountById(id) {
@@ -107,7 +119,7 @@ export class BankService {
     }
     const row = this.db
       .prepare(
-        'SELECT id, account_number, holder_name, balance_cents, created_at FROM accounts WHERE id = ?',
+        'SELECT id, account_number, holder_name, email, balance_cents, created_at FROM accounts WHERE id = ?',
       )
       .get(id);
 
@@ -117,22 +129,37 @@ export class BankService {
     return mapAccount(row);
   }
 
-  createAccount(input) {
+  registerAccount(input) {
     const holderName = String(input.holderName ?? '').trim();
+    const email = String(input.email ?? '').trim().toLowerCase();
+    const password = String(input.password ?? '');
+
     if (holderName.length < 2 || holderName.length > 100) {
       throw new ValidationError('Account holder name must be between 2 and 100 characters.');
+    }
+    if (!email || !email.includes('@')) {
+      throw new ValidationError('A valid email address is required.');
+    }
+    if (password.length < 6) {
+      throw new ValidationError('Password must be at least 6 characters.');
+    }
+
+    const existing = this.db.prepare('SELECT id FROM accounts WHERE email = ?').get(email);
+    if (existing) {
+      throw new ConflictError('An account with this email already exists.');
     }
 
     const initialBalanceCents = toCents(input.initialBalance, true);
     const accountNumber = generateAccountNumber();
+    const passwordHash = hashPassword(password);
 
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const insertResult = this.db
         .prepare(
-          'INSERT INTO accounts (account_number, holder_name, balance_cents) VALUES (?, ?, ?)',
+          'INSERT INTO accounts (account_number, holder_name, email, password_hash, balance_cents) VALUES (?, ?, ?, ?, ?)',
         )
-        .run(accountNumber, holderName, initialBalanceCents);
+        .run(accountNumber, holderName, email, passwordHash, initialBalanceCents);
 
       const accountId = Number(insertResult.lastInsertRowid);
 
@@ -146,11 +173,47 @@ export class BankService {
       }
 
       this.db.exec('COMMIT');
-      return this.getAccountById(accountId);
+
+      const account = this.getAccountById(accountId);
+      const token = signToken({
+        accountId: account.id,
+        email: account.email,
+        holderName: account.holderName,
+      });
+
+      return { token, account };
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  login(input) {
+    const email = String(input.email ?? '').trim().toLowerCase();
+    const password = String(input.password ?? '');
+
+    if (!email || !password) {
+      throw new ValidationError('Email and password are required.');
+    }
+
+    const row = this.db
+      .prepare(
+        'SELECT id, account_number, holder_name, email, password_hash, balance_cents, created_at FROM accounts WHERE email = ?',
+      )
+      .get(email);
+
+    if (!row || !verifyPassword(password, row.password_hash)) {
+      throw new UnauthorizedError('Invalid email or password.');
+    }
+
+    const account = mapAccount(row);
+    const token = signToken({
+      accountId: account.id,
+      email: account.email,
+      holderName: account.holderName,
+    });
+
+    return { token, account };
   }
 
   listTransactions(accountId) {
@@ -190,7 +253,7 @@ export class BankService {
     try {
       const fromRow = this.db
         .prepare(
-          'SELECT id, account_number, holder_name, balance_cents, created_at FROM accounts WHERE id = ?',
+          'SELECT id, account_number, holder_name, email, balance_cents, created_at FROM accounts WHERE id = ?',
         )
         .get(fromAccountId);
 
@@ -200,7 +263,7 @@ export class BankService {
 
       const toRow = this.db
         .prepare(
-          'SELECT id, account_number, holder_name, balance_cents, created_at FROM accounts WHERE id = ?',
+          'SELECT id, account_number, holder_name, email, balance_cents, created_at FROM accounts WHERE id = ?',
         )
         .get(toAccountId);
 
@@ -242,8 +305,8 @@ export class BankService {
       return {
         transaction: mapTransaction(transactionRow),
         fromAccount: this.getAccountById(fromAccountId),
-        toAccount: this.getAccountById(toAccountId),
-        transactions: this.listTransactions(),
+        toAccount: mapRecipient(this.getAccountById(toAccountId)),
+        transactions: this.listTransactions(fromAccountId),
       };
     } catch (error) {
       this.db.exec('ROLLBACK');
@@ -257,9 +320,24 @@ export class BankService {
       return;
     }
 
-    const alice = this.createAccount({ holderName: 'Alice Johnson', initialBalance: 5000 });
-    const bob = this.createAccount({ holderName: 'Bob Martinez', initialBalance: 2500 });
-    const carol = this.createAccount({ holderName: 'Carol Chen', initialBalance: 1200 });
+    const { account: alice } = this.registerAccount({
+      holderName: 'Alice Johnson',
+      email: 'alice@vaultflow.dev',
+      password: 'Password123!',
+      initialBalance: 5000,
+    });
+    const { account: bob } = this.registerAccount({
+      holderName: 'Bob Martinez',
+      email: 'bob@vaultflow.dev',
+      password: 'Password123!',
+      initialBalance: 2500,
+    });
+    const { account: carol } = this.registerAccount({
+      holderName: 'Carol Chen',
+      email: 'carol@vaultflow.dev',
+      password: 'Password123!',
+      initialBalance: 1200,
+    });
 
     this.transferMoney({
       fromAccountId: alice.id,

@@ -60,48 +60,53 @@ The unified production server runs at `http://localhost:3001`.
 ## Sample Usage & Test Flow
 
 ### UI Walkthrough
-1. Click **New Account** to create two accounts (e.g., `Priya Sharma` with `$1,000.00` and `Rohan Verma` with `$250.00`).
-2. In **Transfer Money**, select `Priya Sharma` as **From Account**, `Rohan Verma` as **To Account**, enter `300.00`, and click **Send Transfer**.
-   - Verify `Priya Sharma` drops to `$700.00`, `Rohan Verma` rises to `$550.00`, and the new transfer appears at the top of **Transaction History**.
-3. Attempt to transfer `999.00` from `Priya Sharma` (exceeding `$700.00`):
-   - Verify the transfer is blocked with an insufficient balance error and both balances remain unchanged.
-4. Click any account card in **Bank Accounts** to filter the ledger to that account's debits and credits.
+1. On the **Sign In** screen, use a **Quick Demo Login** button (`Alice`, `Bob`, or `Carol`, password `Password123!`) or switch to **Create Account** to register a new user with an opening balance.
+2. On your dashboard, view your **Available Balance** and **Transaction History**.
+3. In **Send Money**, choose a **Recipient Account** (e.g., `Bob Martinez`), enter `300.00`, and click **Send Transfer**.
+   - Your balance updates immediately and the outgoing `DEBIT` appears at the top of **Transaction History**.
+4. Attempt to transfer an amount exceeding your available balance:
+   - The transfer is blocked with an insufficient balance error and your balance remains unchanged.
+5. Click **Log Out** and sign in as the recipient (`Bob`) to verify the incoming `CREDIT` and updated balance.
 
 ### API Smoke Test (`curl`)
 ```bash
-# 1. Create two accounts
-curl -s -X POST http://localhost:3001/api/accounts \
+# 1. Register two user accounts
+ALICE=$(curl -s -X POST http://localhost:3001/api/auth/register \
   -H "Content-Type: application/json" \
-  -d '{"holderName":"Priya Sharma","initialBalance":1000}'
+  -d '{"holderName":"Priya Sharma","email":"priya@example.com","password":"Password123!","initialBalance":1000}')
+TOKEN=$(node -e "console.log(JSON.parse(process.argv[1]).token)" "$ALICE")
 
-curl -s -X POST http://localhost:3001/api/accounts \
+curl -s -X POST http://localhost:3001/api/auth/register \
   -H "Content-Type: application/json" \
-  -d '{"holderName":"Rohan Verma","initialBalance":250}'
+  -d '{"holderName":"Rohan Verma","email":"rohan@example.com","password":"Password123!","initialBalance":250}'
 
-# 2. Transfer $300 from account 1 to account 2
+# 2. Transfer $300 from Priya to Rohan (account 2)
 curl -s -X POST http://localhost:3001/api/transfers \
   -H "Content-Type: application/json" \
-  -d '{"fromAccountId":1,"toAccountId":2,"amount":300,"description":"Invoice #101"}'
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"toAccountId":2,"amount":300,"description":"Invoice #101"}'
 
 # 3. Attempt overdraft (returns HTTP 422 INSUFFICIENT_FUNDS)
 curl -s -X POST http://localhost:3001/api/transfers \
   -H "Content-Type: application/json" \
-  -d '{"fromAccountId":1,"toAccountId":2,"amount":5000}'
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{"toAccountId":2,"amount":5000}'
 ```
 
 ---
 
 ## API Reference
 
-| Method | Endpoint | Description |
-| --- | --- | --- |
-| `GET` | `/api/health` | Health check |
-| `GET` | `/api/accounts` | List all bank accounts |
-| `POST` | `/api/accounts` | Create a new bank account (`holderName`, `initialBalance`) |
-| `GET` | `/api/accounts/:id` | Get account details and its transactions |
-| `GET` | `/api/accounts/:id/transactions` | Get transaction history for an account |
-| `GET` | `/api/transactions` | List all transactions (optional `?accountId=`) |
-| `POST` | `/api/transfers` | Execute atomic transfer (`fromAccountId`, `toAccountId`, `amount`, `description?`) |
+| Method | Endpoint | Auth | Description |
+| --- | --- | --- | --- |
+| `GET` | `/api/health` | Public | Health check |
+| `POST` | `/api/auth/register` | Public | Register user & create bank account (`holderName`, `email`, `password`, `initialBalance`) |
+| `POST` | `/api/auth/login` | Public | Sign in and receive Bearer token (`email`, `password`) |
+| `GET` | `/api/auth/me` | Bearer | Get logged-in user's account & transactions |
+| `GET` | `/api/accounts/me` | Bearer | Get logged-in user's account & transactions |
+| `GET` | `/api/accounts/recipients` | Bearer | List other accounts available to receive transfers |
+| `GET` | `/api/transactions` | Bearer | List logged-in user's transaction history |
+| `POST` | `/api/transfers` | Bearer | Execute atomic transfer from logged-in user (`toAccountId`, `amount`, `description?`) |
 
 ---
 

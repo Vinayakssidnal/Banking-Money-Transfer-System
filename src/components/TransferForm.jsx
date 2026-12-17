@@ -3,8 +3,7 @@ import { AlertCircle, ArrowRightLeft, CheckCircle2 } from 'lucide-react';
 import { transferMoney } from '../api/client.js';
 import { formatCurrency } from '../utils/format.js';
 
-export function TransferForm({ accounts, onTransferComplete }) {
-  const [fromId, setFromId] = useState('');
+export function TransferForm({ currentAccount, recipients, onTransferComplete }) {
   const [toId, setToId] = useState('');
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
@@ -13,27 +12,17 @@ export function TransferForm({ accounts, onTransferComplete }) {
   const [successMessage, setSuccessMessage] = useState(null);
 
   useEffect(() => {
-    if (accounts.length >= 1 && !accounts.some((a) => String(a.id) === fromId)) {
-      setFromId(String(accounts[0].id));
+    if (recipients.length > 0 && !recipients.some((r) => String(r.id) === toId)) {
+      setToId(String(recipients[0].id));
     }
-    if (accounts.length >= 2 && !accounts.some((a) => String(a.id) === toId)) {
-      const second = accounts.find((a) => String(a.id) !== fromId) ?? accounts[1];
-      setToId(String(second.id));
-    }
-  }, [accounts, fromId, toId]);
+  }, [recipients, toId]);
 
-  const fromAccount = accounts.find((a) => String(a.id) === fromId);
   const parsedAmount = Number(amount);
   const exceedsBalance =
-    fromAccount !== undefined &&
-    Number.isFinite(parsedAmount) &&
-    parsedAmount > fromAccount.balance;
-
-  const isSameAccount = fromId !== '' && fromId === toId;
+    Number.isFinite(parsedAmount) && parsedAmount > currentAccount.balance;
 
   function applyPercentage(pct) {
-    if (!fromAccount) return;
-    const val = Math.floor(fromAccount.balance * pct * 100) / 100;
+    const val = Math.floor(currentAccount.balance * pct * 100) / 100;
     setAmount(val.toFixed(2));
     setError(null);
     setSuccessMessage(null);
@@ -44,12 +33,8 @@ export function TransferForm({ accounts, onTransferComplete }) {
     setError(null);
     setSuccessMessage(null);
 
-    if (!fromId || !toId) {
-      setError('Please select both source and destination accounts.');
-      return;
-    }
-    if (fromId === toId) {
-      setError('Source and destination accounts must be different.');
+    if (!toId) {
+      setError('Please select a recipient account.');
       return;
     }
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
@@ -58,7 +43,7 @@ export function TransferForm({ accounts, onTransferComplete }) {
     }
     if (exceedsBalance) {
       setError(
-        `Insufficient funds: available balance is ${formatCurrency(fromAccount.balance)}.`,
+        `Insufficient funds: your available balance is ${formatCurrency(currentAccount.balance)}.`,
       );
       return;
     }
@@ -66,7 +51,6 @@ export function TransferForm({ accounts, onTransferComplete }) {
     setSubmitting(true);
     try {
       const result = await transferMoney({
-        fromAccountId: Number(fromId),
         toAccountId: Number(toId),
         amount: parsedAmount,
         description: description.trim() || undefined,
@@ -75,7 +59,7 @@ export function TransferForm({ accounts, onTransferComplete }) {
       setAmount('');
       setDescription('');
       setSuccessMessage(
-        `Transferred ${formatCurrency(result.transaction.amount)} from ${result.fromAccount.holderName} to ${result.toAccount.holderName}.`,
+        `Sent ${formatCurrency(result.transaction.amount)} to ${result.toAccount.holderName}.`,
       );
       onTransferComplete(result);
     } catch (err) {
@@ -92,14 +76,16 @@ export function TransferForm({ accounts, onTransferComplete }) {
           <ArrowRightLeft className="h-4 w-4" />
         </div>
         <div>
-          <h2 className="text-base font-semibold text-slate-900">Transfer Money</h2>
-          <p className="text-xs text-slate-500">Instant atomic transfer between accounts</p>
+          <h2 className="text-base font-semibold text-slate-900">Send Money</h2>
+          <p className="text-xs text-slate-500">
+            From {currentAccount.holderName} ({currentAccount.accountNumber})
+          </p>
         </div>
       </div>
 
-      {accounts.length < 2 ? (
+      {recipients.length === 0 ? (
         <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800">
-          Create at least two bank accounts to perform a transfer.
+          No other user accounts exist yet. Register a second account to send a transfer.
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
@@ -118,29 +104,8 @@ export function TransferForm({ accounts, onTransferComplete }) {
           )}
 
           <div>
-            <label htmlFor="fromAccount" className="block text-xs font-medium text-slate-700">
-              From Account
-            </label>
-            <select
-              id="fromAccount"
-              value={fromId}
-              onChange={(e) => {
-                setFromId(e.target.value);
-                setError(null);
-              }}
-              className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
-            >
-              {accounts.map((account) => (
-                <option key={account.id} value={account.id}>
-                  {account.holderName} ({account.accountNumber}) — {formatCurrency(account.balance)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
             <label htmlFor="toAccount" className="block text-xs font-medium text-slate-700">
-              To Account
+              Recipient Account
             </label>
             <select
               id="toAccount"
@@ -151,17 +116,12 @@ export function TransferForm({ accounts, onTransferComplete }) {
               }}
               className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-900 shadow-xs focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 focus:outline-none"
             >
-              {accounts.map((account) => (
-                <option key={account.id} value={account.id}>
-                  {account.holderName} ({account.accountNumber}) — {formatCurrency(account.balance)}
+              {recipients.map((recipient) => (
+                <option key={recipient.id} value={recipient.id}>
+                  {recipient.holderName} ({recipient.accountNumber})
                 </option>
               ))}
             </select>
-            {isSameAccount && (
-              <p className="mt-1 text-xs text-rose-600">
-                Source and destination accounts cannot be the same.
-              </p>
-            )}
           </div>
 
           <div>
@@ -169,24 +129,22 @@ export function TransferForm({ accounts, onTransferComplete }) {
               <label htmlFor="transferAmount" className="block text-xs font-medium text-slate-700">
                 Amount (USD)
               </label>
-              {fromAccount && (
-                <div className="flex items-center gap-1">
-                  {[
-                    { label: '25%', pct: 0.25 },
-                    { label: '50%', pct: 0.5 },
-                    { label: 'Max', pct: 1 },
-                  ].map((item) => (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => applyPercentage(item.pct)}
-                      className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200"
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+              <div className="flex items-center gap-1">
+                {[
+                  { label: '25%', pct: 0.25 },
+                  { label: '50%', pct: 0.5 },
+                  { label: 'Max', pct: 1 },
+                ].map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onClick={() => applyPercentage(item.pct)}
+                    className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-200"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="relative mt-1">
               <span className="pointer-events-none absolute inset-y-0 left-3.5 flex items-center text-sm text-slate-400">
@@ -211,9 +169,9 @@ export function TransferForm({ accounts, onTransferComplete }) {
                 }`}
               />
             </div>
-            {exceedsBalance && fromAccount && (
+            {exceedsBalance && (
               <p className="mt-1 text-xs font-medium text-rose-600">
-                Exceeds available balance ({formatCurrency(fromAccount.balance)}).
+                Exceeds your available balance ({formatCurrency(currentAccount.balance)}).
               </p>
             )}
           </div>
@@ -235,7 +193,7 @@ export function TransferForm({ accounts, onTransferComplete }) {
 
           <button
             type="submit"
-            disabled={submitting || exceedsBalance || isSameAccount}
+            disabled={submitting || exceedsBalance}
             className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             {submitting ? 'Processing Transfer...' : 'Send Transfer'}

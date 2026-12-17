@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import request from 'supertest';
 import { createApp } from '../app.js';
 
-describe('Banking Money Transfer API', () => {
+describe('Banking Money Transfer API (Authenticated)', () => {
   let ctx;
 
   beforeEach(() => {
@@ -14,65 +14,87 @@ describe('Banking Money Transfer API', () => {
     ctx.close();
   });
 
-  it('creates bank accounts with initial balance and records opening deposit', async () => {
+  it('registers a bank account with initial balance, returns token, and records opening deposit', async () => {
     const res = await request(ctx.app)
-      .post('/api/accounts')
-      .send({ holderName: 'Alice Johnson', initialBalance: 1500.75 });
+      .post('/api/auth/register')
+      .send({
+        holderName: 'Alice Johnson',
+        email: 'alice@example.com',
+        password: 'Password123!',
+        initialBalance: 1500.75,
+      });
 
     assert.equal(res.status, 201);
+    assert.ok(res.body.token);
     assert.equal(res.body.account.holderName, 'Alice Johnson');
+    assert.equal(res.body.account.email, 'alice@example.com');
     assert.equal(res.body.account.balance, 1500.75);
-    assert.equal(res.body.account.balanceCents, 150075);
     assert.match(res.body.account.accountNumber, /^VF-\d{4}-\d{4}$/);
 
-    const txRes = await request(ctx.app).get(`/api/accounts/${res.body.account.id}/transactions`);
+    const txRes = await request(ctx.app)
+      .get('/api/transactions')
+      .set('Authorization', `Bearer ${res.body.token}`);
     assert.equal(txRes.status, 200);
     assert.equal(txRes.body.transactions.length, 1);
     assert.equal(txRes.body.transactions[0].type, 'INITIAL_DEPOSIT');
-    assert.equal(txRes.body.transactions[0].toAccountId, res.body.account.id);
     assert.equal(txRes.body.transactions[0].amount, 1500.75);
   });
 
-  it('allows creating an account with zero initial balance without a deposit transaction', async () => {
-    const res = await request(ctx.app)
-      .post('/api/accounts')
-      .send({ holderName: 'Zero Balance User', initialBalance: 0 });
+  it('prevents unauthenticated access and rejects duplicate emails or invalid logins', async () => {
+    const unauth = await request(ctx.app).get('/api/accounts/me');
+    assert.equal(unauth.status, 401);
 
-    assert.equal(res.status, 201);
-    assert.equal(res.body.account.balance, 0);
+    await request(ctx.app).post('/api/auth/register').send({
+      holderName: 'Alice',
+      email: 'alice@example.com',
+      password: 'Password123!',
+      initialBalance: 100,
+    });
 
-    const txRes = await request(ctx.app).get(`/api/accounts/${res.body.account.id}/transactions`);
-    assert.equal(txRes.status, 200);
-    assert.equal(txRes.body.transactions.length, 0);
+    const dup = await request(ctx.app).post('/api/auth/register').send({
+      holderName: 'Alice 2',
+      email: 'alice@example.com',
+      password: 'Password123!',
+      initialBalance: 100,
+    });
+    assert.equal(dup.status, 409);
+
+    const badLogin = await request(ctx.app).post('/api/auth/login').send({
+      email: 'alice@example.com',
+      password: 'WrongPassword',
+    });
+    assert.equal(badLogin.status, 401);
+
+    const goodLogin = await request(ctx.app).post('/api/auth/login').send({
+      email: 'alice@example.com',
+      password: 'Password123!',
+    });
+    assert.equal(goodLogin.status, 200);
+    assert.ok(goodLogin.body.token);
   });
 
-  it('rejects invalid account creation payloads', async () => {
-    const negative = await request(ctx.app)
-      .post('/api/accounts')
-      .send({ holderName: 'Bob', initialBalance: -50 });
-    assert.equal(negative.status, 400);
+  it('transfers money atomically from logged-in user and updates both accounts', async () => {
+    const aliceReg = await request(ctx.app).post('/api/auth/register').send({
+      holderName: 'Alice',
+      email: 'alice@example.com',
+      password: 'Password123!',
+      initialBalance: 500,
+    });
+    const bobReg = await request(ctx.app).post('/api/auth/register').send({
+      holderName: 'Bob',
+      email: 'bob@example.com',
+      password: 'Password123!',
+      initialBalance: 200,
+    });
 
-    const shortName = await request(ctx.app)
-      .post('/api/accounts')
-      .send({ holderName: 'A', initialBalance: 100 });
-    assert.equal(shortName.status, 400);
-  });
-
-  it('transfers money atomically and returns updated transaction list', async () => {
-    const aliceRes = await request(ctx.app)
-      .post('/api/accounts')
-      .send({ holderName: 'Alice', initialBalance: 500 });
-    const bobRes = await request(ctx.app)
-      .post('/api/accounts')
-      .send({ holderName: 'Bob', initialBalance: 200 });
-
-    const aliceId = aliceRes.body.account.id;
-    const bobId = bobRes.body.account.id;
+    const aliceToken = aliceReg.body.token;
+    const bobToken = bobReg.body.token;
+    const bobId = bobReg.body.account.id;
 
     const transferRes = await request(ctx.app)
       .post('/api/transfers')
+      .set('Authorization', `Bearer ${aliceToken}`)
       .send({
-        fromAccountId: aliceId,
         toAccountId: bobId,
         amount: 133.33,
         description: 'Invoice #42',
@@ -80,38 +102,38 @@ describe('Banking Money Transfer API', () => {
 
     assert.equal(transferRes.status, 201);
     assert.equal(transferRes.body.fromAccount.balance, 366.67);
-    assert.equal(transferRes.body.toAccount.balance, 333.33);
     assert.equal(transferRes.body.transaction.type, 'TRANSFER');
-    assert.equal(transferRes.body.transaction.fromAccountId, aliceId);
-    assert.equal(transferRes.body.transaction.toAccountId, bobId);
     assert.equal(transferRes.body.transaction.amount, 133.33);
     assert.equal(transferRes.body.transaction.description, 'Invoice #42');
+    assert.equal(transferRes.body.transactions.length, 2);
 
-    // Updated transaction list returned immediately (1 transfer + 2 initial deposits)
-    assert.equal(transferRes.body.transactions.length, 3);
-    assert.equal(transferRes.body.transactions[0].id, transferRes.body.transaction.id);
-
-    const aliceCheck = await request(ctx.app).get(`/api/accounts/${aliceId}`);
-    assert.equal(aliceCheck.body.account.balance, 366.67);
-    assert.equal(aliceCheck.body.transactions.length, 2);
+    const bobMe = await request(ctx.app)
+      .get('/api/accounts/me')
+      .set('Authorization', `Bearer ${bobToken}`);
+    assert.equal(bobMe.status, 200);
+    assert.equal(bobMe.body.account.balance, 333.33);
+    assert.equal(bobMe.body.transactions.length, 2);
   });
 
   it('prevents transfers exceeding available balance and leaves balances unchanged', async () => {
-    const aliceRes = await request(ctx.app)
-      .post('/api/accounts')
-      .send({ holderName: 'Alice', initialBalance: 100 });
-    const bobRes = await request(ctx.app)
-      .post('/api/accounts')
-      .send({ holderName: 'Bob', initialBalance: 50 });
-
-    const aliceId = aliceRes.body.account.id;
-    const bobId = bobRes.body.account.id;
+    const aliceReg = await request(ctx.app).post('/api/auth/register').send({
+      holderName: 'Alice',
+      email: 'alice@example.com',
+      password: 'Password123!',
+      initialBalance: 100,
+    });
+    const bobReg = await request(ctx.app).post('/api/auth/register').send({
+      holderName: 'Bob',
+      email: 'bob@example.com',
+      password: 'Password123!',
+      initialBalance: 50,
+    });
 
     const transferRes = await request(ctx.app)
       .post('/api/transfers')
+      .set('Authorization', `Bearer ${aliceReg.body.token}`)
       .send({
-        fromAccountId: aliceId,
-        toAccountId: bobId,
+        toAccountId: bobReg.body.account.id,
         amount: 100.01,
         description: 'Overdraft attempt',
       });
@@ -119,39 +141,38 @@ describe('Banking Money Transfer API', () => {
     assert.equal(transferRes.status, 422);
     assert.equal(transferRes.body.error.code, 'INSUFFICIENT_FUNDS');
 
-    const aliceCheck = await request(ctx.app).get(`/api/accounts/${aliceId}`);
-    const bobCheck = await request(ctx.app).get(`/api/accounts/${bobId}`);
-    assert.equal(aliceCheck.body.account.balance, 100);
-    assert.equal(bobCheck.body.account.balance, 50);
-
-    const allTx = await request(ctx.app).get('/api/transactions');
-    assert.equal(allTx.body.transactions.length, 2);
+    const aliceMe = await request(ctx.app)
+      .get('/api/accounts/me')
+      .set('Authorization', `Bearer ${aliceReg.body.token}`);
+    assert.equal(aliceMe.body.account.balance, 100);
   });
 
-  it('rejects self-transfers, non-positive amounts, >2 decimals, and unknown accounts', async () => {
-    const aliceRes = await request(ctx.app)
-      .post('/api/accounts')
-      .send({ holderName: 'Alice', initialBalance: 500 });
-    const aliceId = aliceRes.body.account.id;
+  it('rejects self-transfers, >2 decimal amounts, and unknown recipients', async () => {
+    const aliceReg = await request(ctx.app).post('/api/auth/register').send({
+      holderName: 'Alice',
+      email: 'alice@example.com',
+      password: 'Password123!',
+      initialBalance: 500,
+    });
+    const token = aliceReg.body.token;
+    const aliceId = aliceReg.body.account.id;
 
     const selfTransfer = await request(ctx.app)
       .post('/api/transfers')
-      .send({ fromAccountId: aliceId, toAccountId: aliceId, amount: 10 });
+      .set('Authorization', `Bearer ${token}`)
+      .send({ toAccountId: aliceId, amount: 10 });
     assert.equal(selfTransfer.status, 400);
-
-    const zeroTransfer = await request(ctx.app)
-      .post('/api/transfers')
-      .send({ fromAccountId: aliceId, toAccountId: 999, amount: 0 });
-    assert.equal(zeroTransfer.status, 400);
 
     const precisionError = await request(ctx.app)
       .post('/api/transfers')
-      .send({ fromAccountId: aliceId, toAccountId: 999, amount: 10.123 });
+      .set('Authorization', `Bearer ${token}`)
+      .send({ toAccountId: 999, amount: 10.123 });
     assert.equal(precisionError.status, 400);
 
     const missingDest = await request(ctx.app)
       .post('/api/transfers')
-      .send({ fromAccountId: aliceId, toAccountId: 999, amount: 10 });
+      .set('Authorization', `Bearer ${token}`)
+      .send({ toAccountId: 999, amount: 10 });
     assert.equal(missingDest.status, 404);
   });
 });

@@ -1,12 +1,12 @@
 import { Router } from 'express';
+import { requireAuth } from '../middleware/authMiddleware.js';
 
 export function createAccountRoutes(accountController) {
   const router = Router();
 
-  router.get('/', accountController.listAccounts);
-  router.post('/', accountController.createAccount);
-  router.get('/:id', accountController.getAccountById);
-  router.get('/:id/transactions', accountController.getAccountTransactions);
+  router.use(requireAuth);
+  router.get('/me', accountController.getMyAccount);
+  router.get('/recipients', accountController.listRecipients);
 
   return router;
 }

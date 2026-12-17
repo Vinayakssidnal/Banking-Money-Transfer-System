@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { ValidationError } from '../errors.js';
 
 const transferSchema = z.object({
-  fromAccountId: z.number().int().positive(),
   toAccountId: z.number().int().positive(),
   amount: z.number().finite().positive('Transfer amount must be greater than zero'),
   description: z.string().max(200).optional(),
@@ -17,7 +16,12 @@ export function createTransferController(bankService) {
           const message = parsed.error.errors.map((e) => e.message).join('; ');
           throw new ValidationError(message);
         }
-        const result = bankService.transferMoney(parsed.data);
+        const result = bankService.transferMoney({
+          fromAccountId: req.user.accountId,
+          toAccountId: parsed.data.toAccountId,
+          amount: parsed.data.amount,
+          description: parsed.data.description,
+        });
         res.status(201).json(result);
       } catch (err) {
         next(err);
