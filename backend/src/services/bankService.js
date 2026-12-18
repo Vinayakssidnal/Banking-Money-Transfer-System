@@ -442,42 +442,74 @@ export class BankService {
   }
 
   async seedDemoDataIfEmpty() {
-    const { rows } = await this.pool.query('SELECT COUNT(*)::int AS count FROM accounts');
-    if (rows[0].count > 0) {
-      return;
+    // Seed only the known demo identities that are missing. Never reset or
+    // overwrite existing accounts, balances, passwords, or user transactions.
+    const demoAccounts = [
+      {
+        key: 'alice',
+        holderName: 'Alice Johnson',
+        email: 'alice@vaultflow.dev',
+        password: 'Password123!',
+        initialBalance: 5000,
+      },
+      {
+        key: 'bob',
+        holderName: 'Bob Martinez',
+        email: 'bob@vaultflow.dev',
+        password: 'Password123!',
+        initialBalance: 2500,
+      },
+      {
+        key: 'carol',
+        holderName: 'Carol Chen',
+        email: 'carol@vaultflow.dev',
+        password: 'Password123!',
+        initialBalance: 1200,
+      },
+    ];
+
+    const seeded = {};
+    for (const demo of demoAccounts) {
+      const { rows } = await this.pool.query(
+        'SELECT id FROM accounts WHERE email = $1',
+        [demo.email],
+      );
+      if (rows.length > 0) {
+        seeded[demo.key] = { id: rows[0].id };
+        continue;
+      }
+
+      const { account } = await this.registerAccount(demo);
+      seeded[demo.key] = account;
     }
 
-    const { account: alice } = await this.registerAccount({
-      holderName: 'Alice Johnson',
-      email: 'alice@vaultflow.dev',
-      password: 'Password123!',
-      initialBalance: 5000,
-    });
-    const { account: bob } = await this.registerAccount({
-      holderName: 'Bob Martinez',
-      email: 'bob@vaultflow.dev',
-      password: 'Password123!',
-      initialBalance: 2500,
-    });
-    const { account: carol } = await this.registerAccount({
-      holderName: 'Carol Chen',
-      email: 'carol@vaultflow.dev',
-      password: 'Password123!',
-      initialBalance: 1200,
-    });
+    const sampleTransfers = [
+      {
+        fromAccountId: seeded.alice.id,
+        toAccountId: seeded.bob.id,
+        amount: 350,
+        description: 'Monthly rent split',
+      },
+      {
+        fromAccountId: seeded.bob.id,
+        toAccountId: seeded.carol.id,
+        amount: 125.5,
+        description: 'Design consultation fee',
+      },
+    ];
 
-    await this.transferMoney({
-      fromAccountId: alice.id,
-      toAccountId: bob.id,
-      amount: 350,
-      description: 'Monthly rent split',
-    });
-
-    await this.transferMoney({
-      fromAccountId: bob.id,
-      toAccountId: carol.id,
-      amount: 125.5,
-      description: 'Design consultation fee',
-    });
-  }
-}
+    for (const transfer of sampleTransfers) {
+      const { rows } = await this.pool.query(
+        `SELECT id FROM transactions
+         WHERE type = 'TRANSFER'
+           AND from_account_id = $1
+           AND to_account_id = $2
+           AND description = $3
+         LIMIT 1`,
+        [transfer.fromAccountId, transfer.toAccountId, transfer.description],
+      );
+      if (rows.length === 0) {
+        await this.transferMoney(transfer);
+      }
+    }
+  }}
