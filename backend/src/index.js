@@ -1,10 +1,10 @@
 import { createApp } from './app.js';
 
 const PORT = Number(process.env.PORT ?? 3001);
+// In production, always ensure the built-in demo accounts exist.
+ // The seeder only creates missing demo identities and never resets existing accounts.
 const SEED_DEMO =
-  process.env.NODE_ENV === 'production'
-    ? process.env.SEED_DEMO === 'true'
-    : process.env.SEED_DEMO !== 'false';
+  process.env.NODE_ENV === 'production' || process.env.SEED_DEMO !== 'false';
 
 const { app, close } = await createApp({ seedDemo: SEED_DEMO });
 
