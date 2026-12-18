@@ -1,27 +1,54 @@
 # VaultFlow — Banking Money Transfer System
 
-A production-grade full-stack web application for creating bank accounts, viewing account balances and transaction histories, and executing atomic money transfers between accounts.
+A production-grade banking and money transfer web application built with **Node.js (v24) + Express.js**, **SQLite (`node:sqlite`)**, and **React 19 + Vite + Tailwind CSS**, engineered for atomic money transfers, strict overdraft protection, and clean separation of `backend/` and `frontend/`.
 
-## Tech Stack
+---
 
-- **Runtime & Backend:** Node.js (v24+), Express.js, JavaScript (ESM), Zod, Helmet
-- **Database:** SQLite via Node.js built-in `node:sqlite` (`DatabaseSync`) with WAL mode and `BEGIN IMMEDIATE` atomic transactions
-- **Frontend:** React 19, JavaScript/JSX, Vite, Tailwind CSS v4, Lucide Icons
-- **Testing:** Node.js built-in test runner (`node --test`) + Supertest
+## Features
 
-## Core Features
+- **User Authentication & Personal Bank Account:** Register (`/api/auth/register`) to automatically provision a 12-digit personal bank account with an optional opening deposit, or sign in (`/api/auth/login`) with `scrypt` password hashing and HMAC-signed Bearer tokens. Includes 1-click **Quick Demo Login** buttons (`Alice`, `Bob`, `Carol`, password `Password123!`).
+- **Personal Dashboard:** Displays **Overall Balance** (with copyable 12-digit account number), **Monthly Spent** (current calendar month outgoing transfers), **Quick Actions** (**Add Money** and **Send Money** modals), and **Transaction History**.
+- **Add Money (`POST /api/deposits`):** Credits the authenticated user's account atomically and records a `DEPOSIT` ledger entry with `balanceAfter`.
+- **Send Money (`POST /api/transfers`):** Derives `fromAccountId` strictly from the authenticated user's token, resolves the recipient by **email or 12-digit account number**, blocks self-transfers (`400`) and overdrafts (`422 INSUFFICIENT_FUNDS`), and executes inside an atomic SQLite `BEGIN IMMEDIATE ... COMMIT` transaction.
+- **Ledger Filtering & CSV Export:** Filter transaction history by direction (`ALL`, `DEPOSIT`, `CREDIT`, `DEBIT`) and export rows to CSV.
 
-1. **Create User Bank Accounts:** Create accounts with holder name and opening balance (recorded as an `INITIAL_DEPOSIT` ledger entry when > $0.00).
-2. **View Balances & Transaction History:** Real-time KPI summary, per-account balance cards, and filterable transaction ledger.
-3. **Transfer Money Between Accounts:** Instant atomic transfers with optional reference notes and quick-fill percentage helpers (`25%`, `50%`, `Max`).
-4. **Overdraft Prevention:** Both client-side guards and server-side atomic balance checks (`422 INSUFFICIENT_FUNDS`) prevent transfers exceeding available balance.
-5. **Live Ledger Updates:** Balances and the transaction history list update immediately after every transfer.
+---
 
-## Engineering Highlights
+## Tech Stack & Architecture
 
-- **Integer-Cents Accounting:** All monetary values are stored and computed in integer cents (`balance_cents`, `amount_cents`) to eliminate IEEE-754 floating-point rounding errors.
-- **ACID Transfers:** Transfers execute inside SQLite `BEGIN IMMEDIATE ... COMMIT` transactions with `CHECK (balance_cents >= 0)` database constraints, preventing race conditions and negative balances.
-- **Single-Port Production Build:** In production, the Node.js Express server serves both `/api/*` endpoints and the compiled React SPA from `dist/client`.
+| Layer | Technology |
+|---|---|
+| Frontend (`frontend/`) | React 19, Vite, JavaScript/JSX, Tailwind CSS v4, Lucide Icons |
+| Backend (`backend/`) | Node.js 24, Express.js, JavaScript (ESM), Zod, Helmet, CORS |
+| Database | SQLite via built-in `node:sqlite` (`DatabaseSync`) with WAL mode, integer-cents accounting, and `CHECK (balance_cents >= 0)` |
+| Testing | Node.js built-in test runner (`node --test`) + Supertest |
+
+```text
+Banking-Money-Transfer-System/
+├── backend/                     # Node.js + Express.js REST API & tests
+│   ├── src/
+│   │   ├── controllers/         # auth, account, deposit, transaction, transfer
+│   │   ├── routes/              # Express Router modules
+│   │   ├── services/            # BankService (atomic SQLite transactions)
+│   │   ├── middleware/          # requireAuth, errorHandler
+│   │   ├── utils/               # scrypt password hashing & HMAC token utils
+│   │   ├── app.js               # Express app factory
+│   │   ├── db.js                # SQLite schema & initialization
+│   │   └── index.js             # Server entry point
+│   ├── tests/bank.test.js       # Integration test suite
+│   ├── Dockerfile
+│   └── package.json
+├── frontend/                    # React + Vite + Tailwind CSS SPA
+│   ├── src/
+│   │   ├── features/auth/       # Login & Register UI + Demo Quick Login
+│   │   ├── features/dashboard/  # DashboardPage, AddMoneyDialog, SendMoneyDialog, TransactionList
+│   │   └── lib/                 # API client & currency/date formatters
+│   ├── Dockerfile
+│   └── package.json
+├── docker-compose.yml
+├── render.yaml
+└── package.json                 # Root workspace scripts
+```
 
 ---
 
@@ -33,17 +60,17 @@ A production-grade full-stack web application for creating bank accounts, viewin
 
 ### 1. Install Dependencies
 ```bash
-npm install
+npm run install:all
 ```
 
 ### 2. Run in Development Mode
-Starts the Express API server (`http://localhost:3001`) and Vite dev server (`http://localhost:5173`) concurrently:
+Starts both the Express API (`http://localhost:3001`) and Vite frontend (`http://localhost:5173`):
 ```bash
 npm run dev
 ```
-Open `http://localhost:5173` in your browser. On first launch, 3 sample accounts and 2 sample transfers are seeded automatically (`SEED_DEMO=false` disables seeding).
+Open `http://localhost:5173` in your browser. On first launch, 3 demo accounts (`alice@vaultflow.dev`, `bob@vaultflow.dev`, `carol@vaultflow.dev`, password `Password123!`) and 2 sample transfers are seeded automatically (`SEED_DEMO=false` disables seeding).
 
-### 3. Run Tests
+### 3. Run Backend Tests
 ```bash
 npm test
 ```
@@ -53,20 +80,20 @@ npm test
 npm run build
 npm start
 ```
-The unified production server runs at `http://localhost:3001`.
+The Express server serves both `/api/*` and the compiled `frontend/dist` SPA on `http://localhost:3001`.
 
 ---
 
 ## Sample Usage & Test Flow
 
 ### UI Walkthrough
-1. On the **Sign In** screen, use a **Quick Demo Login** button (`Alice`, `Bob`, or `Carol`, password `Password123!`) or switch to **Create Account** to register a new user with an opening balance.
-2. On your dashboard, view your **Available Balance** and **Transaction History**.
-3. In **Send Money**, choose a **Recipient Account** (e.g., `Bob Martinez`), enter `300.00`, and click **Send Transfer**.
-   - Your balance updates immediately and the outgoing `DEBIT` appears at the top of **Transaction History**.
-4. Attempt to transfer an amount exceeding your available balance:
-   - The transfer is blocked with an insufficient balance error and your balance remains unchanged.
-5. Click **Log Out** and sign in as the recipient (`Bob`) to verify the incoming `CREDIT` and updated balance.
+1. On the **Sign In** screen, click **Alice** under Quick Demo Login (or switch to **Create Account** to register a new user).
+2. On the dashboard, click **Send Money**, enter `bob@vaultflow.dev` (or click the **Bob Martinez** chip), enter `250.00`, and submit.
+   - Your **Overall Balance** updates immediately and the outgoing `DEBIT` entry appears at the top of **Transaction History** with your updated `Bal:`.
+3. Try sending an amount greater than your balance:
+   - The transfer is blocked with an insufficient balance error and your balance stays unchanged.
+4. Click **Add Money** to deposit funds into your account and see the `DEPOSIT` entry appear immediately.
+5. Click **Log Out** and sign in as **Bob** to verify the incoming `CREDIT` and updated balance.
 
 ### API Smoke Test (`curl`)
 ```bash
@@ -80,17 +107,17 @@ curl -s -X POST http://localhost:3001/api/auth/register \
   -H "Content-Type: application/json" \
   -d '{"holderName":"Rohan Verma","email":"rohan@example.com","password":"Password123!","initialBalance":250}'
 
-# 2. Transfer $300 from Priya to Rohan (account 2)
+# 2. Transfer $300 from Priya to Rohan by email
 curl -s -X POST http://localhost:3001/api/transfers \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"toAccountId":2,"amount":300,"description":"Invoice #101"}'
+  -d '{"recipientIdentifier":"rohan@example.com","amount":300,"description":"Invoice #101"}'
 
 # 3. Attempt overdraft (returns HTTP 422 INSUFFICIENT_FUNDS)
 curl -s -X POST http://localhost:3001/api/transfers \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"toAccountId":2,"amount":5000}'
+  -d '{"recipientIdentifier":"rohan@example.com","amount":5000}'
 ```
 
 ---
@@ -100,27 +127,24 @@ curl -s -X POST http://localhost:3001/api/transfers \
 | Method | Endpoint | Auth | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | Public | Health check |
-| `POST` | `/api/auth/register` | Public | Register user & create bank account (`holderName`, `email`, `password`, `initialBalance`) |
-| `POST` | `/api/auth/login` | Public | Sign in and receive Bearer token (`email`, `password`) |
-| `GET` | `/api/auth/me` | Bearer | Get logged-in user's account & transactions |
-| `GET` | `/api/accounts/me` | Bearer | Get logged-in user's account & transactions |
-| `GET` | `/api/accounts/recipients` | Bearer | List other accounts available to receive transfers |
-| `GET` | `/api/transactions` | Bearer | List logged-in user's transaction history |
-| `POST` | `/api/transfers` | Bearer | Execute atomic transfer from logged-in user (`toAccountId`, `amount`, `description?`) |
+| `POST` | `/api/auth/register` | Public | Register user & provision 12-digit bank account |
+| `POST` | `/api/auth/login` | Public | Sign in and receive Bearer token |
+| `GET` | `/api/auth/me` | Bearer | Get authenticated user's account & transactions |
+| `GET` | `/api/accounts/me` | Bearer | Get authenticated user's account & transactions |
+| `GET` | `/api/accounts/recipients` | Bearer | List other registered accounts for quick recipient lookup |
+| `POST` | `/api/deposits` | Bearer | Add money to authenticated user's account |
+| `GET` | `/api/transactions` | Bearer | List transactions (optional `?direction=DEPOSIT\|CREDIT\|DEBIT`) |
+| `POST` | `/api/transfers` | Bearer | Atomic transfer (`recipientIdentifier` or `toAccountId`, `amount`, `description?`) |
 
 ---
 
 ## Deployment
 
-### Render / Railway (Node.js Service)
-- **Build Command:** `npm install && npm run build`
+### Render (uses `render.yaml`)
+- **Build Command:** `npm run install:all && npm run build`
 - **Start Command:** `npm start`
-- **Environment Variables:**
-  - `PORT` (provided automatically by host, defaults to `3001`)
-  - `DATABASE_PATH` (optional, e.g., `/var/data/bank.db` when using a persistent disk)
 
-### Docker
+### Docker Compose
 ```bash
-docker build -t vaultflow-bank .
-docker run -p 3001:3001 -v vaultflow_data:/app/data vaultflow-bank
+docker compose up --build
 ```

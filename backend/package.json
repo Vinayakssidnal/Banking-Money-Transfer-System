@@ -1,0 +1,20 @@
+{
+  "name": "vaultflow-backend",
+  "version": "1.0.0",
+  "description": "Node.js + Express.js + SQLite backend for VaultFlow Banking Money Transfer System",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.js",
+    "start": "node src/index.js",
+    "test": "node --test tests/bank.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "supertest": "^7.0.0"
+  }
+}

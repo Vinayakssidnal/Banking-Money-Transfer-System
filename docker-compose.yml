@@ -1,0 +1,24 @@
+services:
+  backend:
+    build:
+      context: ./backend
+    ports:
+      - "3001:3001"
+    environment:
+      PORT: 3001
+      DATABASE_PATH: /app/data/bank.db
+      JWT_SECRET: ${JWT_SECRET:-vaultflow-dev-secret}
+      SEED_DEMO: "true"
+    volumes:
+      - bank_data:/app/data
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  bank_data:
