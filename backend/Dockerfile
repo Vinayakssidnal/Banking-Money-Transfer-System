@@ -9,7 +9,7 @@ COPY src ./src
 
 ENV NODE_ENV=production
 ENV PORT=3001
-ENV DATABASE_PATH=/app/data/bank.db
+ENV SEED_DEMO=false
 
 EXPOSE 3001
 

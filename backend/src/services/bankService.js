@@ -9,14 +9,16 @@ import {
 import { hashPassword, signToken, verifyPassword } from '../utils/auth.js';
 
 function mapAccount(row) {
+  const balanceCents = Number(row.balance_cents);
   return {
     id: row.id,
     accountNumber: row.account_number,
     holderName: row.holder_name,
     email: row.email,
-    balanceCents: row.balance_cents,
-    balance: Number((row.balance_cents / 100).toFixed(2)),
-    createdAt: row.created_at,
+    balanceCents,
+    balance: Number((balanceCents / 100).toFixed(2)),
+    createdAt:
+      row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
   };
 }
 
@@ -33,6 +35,8 @@ function mapTransaction(row, viewerAccountId) {
     direction = isDebit ? 'DEBIT' : 'CREDIT';
   }
 
+  const amountCents = Number(row.amount_cents);
+
   return {
     id: row.id,
     referenceId: row.reference_id,
@@ -44,14 +48,15 @@ function mapTransaction(row, viewerAccountId) {
     toAccountId: row.to_account_id,
     toAccountNumber: row.to_account_number,
     toHolderName: row.to_holder_name,
-    amountCents: row.amount_cents,
-    amount: Number((row.amount_cents / 100).toFixed(2)),
+    amountCents,
+    amount: Number((amountCents / 100).toFixed(2)),
     balanceAfter:
       balanceAfterCents !== null && balanceAfterCents !== undefined
-        ? Number((balanceAfterCents / 100).toFixed(2))
+        ? Number((Number(balanceAfterCents) / 100).toFixed(2))
         : null,
     description: row.description,
-    createdAt: row.created_at,
+    createdAt:
+      row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at),
   };
 }
 
@@ -75,8 +80,7 @@ export function toCents(amount, allowZero = false) {
 }
 
 function generateAccountNumber() {
-  const digits = Array.from({ length: 12 }, () => crypto.randomInt(0, 10)).join('');
-  return digits;
+  return Array.from({ length: 12 }, () => crypto.randomInt(0, 10)).join('');
 }
 
 function generateReferenceId() {
@@ -106,32 +110,30 @@ const TRANSACTION_SELECT_SQL = `
 `;
 
 export class BankService {
-  constructor(db) {
-    this.db = db;
+  constructor(pool) {
+    this.pool = pool;
   }
 
-  getAccountById(id) {
+  async getAccountById(id) {
     if (!Number.isInteger(id) || id <= 0) {
       throw new ValidationError('Account ID must be a positive integer.');
     }
-    const row = this.db
-      .prepare(
-        'SELECT id, account_number, holder_name, email, balance_cents, created_at FROM accounts WHERE id = ?',
-      )
-      .get(id);
+    const { rows } = await this.pool.query(
+      'SELECT id, account_number, holder_name, email, balance_cents, created_at FROM accounts WHERE id = $1',
+      [id],
+    );
 
-    if (!row) {
+    if (rows.length === 0) {
       throw new NotFoundError(`Account #${id} not found.`);
     }
-    return mapAccount(row);
+    return mapAccount(rows[0]);
   }
 
-  listRecipients(excludeAccountId) {
-    const rows = this.db
-      .prepare(
-        'SELECT id, account_number, holder_name, email FROM accounts WHERE id != ? ORDER BY holder_name ASC',
-      )
-      .all(excludeAccountId);
+  async listRecipients(excludeAccountId) {
+    const { rows } = await this.pool.query(
+      'SELECT id, account_number, holder_name, email FROM accounts WHERE id != $1 ORDER BY holder_name ASC',
+      [excludeAccountId],
+    );
     return rows.map((row) => ({
       id: row.id,
       accountNumber: row.account_number,
@@ -140,7 +142,7 @@ export class BankService {
     }));
   }
 
-  registerAccount(input) {
+  async registerAccount(input) {
     const holderName = String(input.holderName ?? '').trim();
     const email = String(input.email ?? '').trim().toLowerCase();
     const password = String(input.password ?? '');
@@ -155,43 +157,47 @@ export class BankService {
       throw new ValidationError('Password must be at least 6 characters.');
     }
 
-    const existing = this.db.prepare('SELECT id FROM accounts WHERE email = ?').get(email);
-    if (existing) {
-      throw new ConflictError('An account with this email already exists.');
-    }
-
     const initialBalanceCents = toCents(input.initialBalance ?? 0, true);
     const accountNumber = generateAccountNumber();
     const passwordHash = hashPassword(password);
 
-    this.db.exec('BEGIN IMMEDIATE');
+    const client = await this.pool.connect();
     try {
-      const insertResult = this.db
-        .prepare(
-          'INSERT INTO accounts (account_number, holder_name, email, password_hash, balance_cents) VALUES (?, ?, ?, ?, ?)',
-        )
-        .run(accountNumber, holderName, email, passwordHash, initialBalanceCents);
+      await client.query('BEGIN');
 
-      const accountId = Number(insertResult.lastInsertRowid);
+      const existing = await client.query('SELECT id FROM accounts WHERE email = $1', [email]);
+      if (existing.rows.length > 0) {
+        throw new ConflictError('An account with this email already exists.');
+      }
+
+      const { rows } = await client.query(
+        `INSERT INTO accounts (account_number, holder_name, email, password_hash, balance_cents)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, account_number, holder_name, email, balance_cents, created_at`,
+        [accountNumber, holderName, email, passwordHash, initialBalanceCents],
+      );
+
+      const account = mapAccount(rows[0]);
 
       if (initialBalanceCents > 0) {
-        this.db
-          .prepare(
-            `INSERT INTO transactions (reference_id, type, from_account_id, to_account_id, amount_cents, sender_balance_after_cents, recipient_balance_after_cents, description)
-             VALUES (?, 'DEPOSIT', NULL, ?, ?, NULL, ?, ?)`,
-          )
-          .run(
+        await client.query(
+          `INSERT INTO transactions (
+             reference_id, type, from_account_id, to_account_id, amount_cents,
+             sender_balance_after_cents, recipient_balance_after_cents, description
+           )
+           VALUES ($1, 'DEPOSIT', NULL, $2, $3, NULL, $4, $5)`,
+          [
             generateReferenceId(),
-            accountId,
+            account.id,
             initialBalanceCents,
             initialBalanceCents,
             'Opening account deposit',
-          );
+          ],
+        );
       }
 
-      this.db.exec('COMMIT');
+      await client.query('COMMIT');
 
-      const account = this.getAccountById(accountId);
       const token = signToken({
         accountId: account.id,
         email: account.email,
@@ -200,12 +206,17 @@ export class BankService {
 
       return { token, account };
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {});
+      if (error?.code === '23505') {
+        throw new ConflictError('An account with this email already exists.');
+      }
       throw error;
+    } finally {
+      client.release();
     }
   }
 
-  login(input) {
+  async login(input) {
     const email = String(input.email ?? '').trim().toLowerCase();
     const password = String(input.password ?? '');
 
@@ -213,12 +224,12 @@ export class BankService {
       throw new ValidationError('Email and password are required.');
     }
 
-    const row = this.db
-      .prepare(
-        'SELECT id, account_number, holder_name, email, password_hash, balance_cents, created_at FROM accounts WHERE email = ?',
-      )
-      .get(email);
+    const { rows } = await this.pool.query(
+      'SELECT id, account_number, holder_name, email, password_hash, balance_cents, created_at FROM accounts WHERE email = $1',
+      [email],
+    );
 
+    const row = rows[0];
     if (!row || !verifyPassword(password, row.password_hash)) {
       throw new UnauthorizedError('Invalid email or password.');
     }
@@ -233,56 +244,71 @@ export class BankService {
     return { token, account };
   }
 
-  depositMoney({ accountId, amount, description }) {
+  async depositMoney({ accountId, amount, description }) {
     const amountCents = toCents(amount, false);
     const note = String(description ?? '').trim().slice(0, 200) || 'Account deposit';
 
-    this.db.exec('BEGIN IMMEDIATE');
+    const client = await this.pool.connect();
     try {
-      const row = this.db
-        .prepare('SELECT id, balance_cents FROM accounts WHERE id = ?')
-        .get(accountId);
+      await client.query('BEGIN');
 
-      if (!row) {
+      const { rows: accountRows } = await client.query(
+        'SELECT id, balance_cents FROM accounts WHERE id = $1 FOR UPDATE',
+        [accountId],
+      );
+
+      if (accountRows.length === 0) {
         throw new NotFoundError(`Account #${accountId} not found.`);
       }
 
-      const newBalanceCents = row.balance_cents + amountCents;
-      this.db
-        .prepare('UPDATE accounts SET balance_cents = ? WHERE id = ?')
-        .run(newBalanceCents, accountId);
+      const newBalanceCents = Number(accountRows[0].balance_cents) + amountCents;
+      const depositUpdate = await client.query(
+        'UPDATE accounts SET balance_cents = $1 WHERE id = $2',
+        [newBalanceCents, accountId],
+      );
+      if (depositUpdate.rowCount !== 1) {
+        throw new Error(`Expected 1 updated account row during deposit, got ${depositUpdate.rowCount}`);
+      }
 
-      const txInsert = this.db
-        .prepare(
-          `INSERT INTO transactions (reference_id, type, from_account_id, to_account_id, amount_cents, sender_balance_after_cents, recipient_balance_after_cents, description)
-           VALUES (?, 'DEPOSIT', NULL, ?, ?, NULL, ?, ?)`,
-        )
-        .run(generateReferenceId(), accountId, amountCents, newBalanceCents, note);
+      const { rows: txInsertRows } = await client.query(
+        `INSERT INTO transactions (
+           reference_id, type, from_account_id, to_account_id, amount_cents,
+           sender_balance_after_cents, recipient_balance_after_cents, description
+         )
+         VALUES ($1, 'DEPOSIT', NULL, $2, $3, NULL, $4, $5)
+         RETURNING id`,
+        [generateReferenceId(), accountId, amountCents, newBalanceCents, note],
+      );
 
-      const txId = Number(txInsert.lastInsertRowid);
-      this.db.exec('COMMIT');
+      const txId = txInsertRows[0].id;
+      await client.query('COMMIT');
 
-      const txRow = this.db.prepare(`${TRANSACTION_SELECT_SQL} WHERE t.id = ?`).get(txId);
+      const { rows: txRows } = await this.pool.query(
+        `${TRANSACTION_SELECT_SQL} WHERE t.id = $1`,
+        [txId],
+      );
+
       return {
-        transaction: mapTransaction(txRow, accountId),
-        account: this.getAccountById(accountId),
-        transactions: this.listTransactions(accountId),
+        transaction: mapTransaction(txRows[0], accountId),
+        account: await this.getAccountById(accountId),
+        transactions: await this.listTransactions(accountId),
       };
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {});
       throw error;
+    } finally {
+      client.release();
     }
   }
 
-  listTransactions(accountId, directionFilter) {
-    this.getAccountById(accountId);
-    const rows = this.db
-      .prepare(
-        `${TRANSACTION_SELECT_SQL}
-         WHERE t.from_account_id = ? OR t.to_account_id = ?
-         ORDER BY t.id DESC`,
-      )
-      .all(accountId, accountId);
+  async listTransactions(accountId, directionFilter) {
+    await this.getAccountById(accountId);
+    const { rows } = await this.pool.query(
+      `${TRANSACTION_SELECT_SQL}
+       WHERE t.from_account_id = $1 OR t.to_account_id = $1
+       ORDER BY t.id DESC`,
+      [accountId],
+    );
 
     const mapped = rows.map((row) => mapTransaction(row, accountId));
     if (directionFilter && ['DEPOSIT', 'CREDIT', 'DEBIT'].includes(directionFilter)) {
@@ -291,71 +317,94 @@ export class BankService {
     return mapped;
   }
 
-  transferMoney({ fromAccountId, recipientIdentifier, toAccountId, amount, description }) {
+  async transferMoney({ fromAccountId, recipientIdentifier, toAccountId, amount, description }) {
     const amountCents = toCents(amount, false);
     const note = String(description ?? '').trim().slice(0, 200) || 'Account transfer';
 
-    this.db.exec('BEGIN IMMEDIATE');
+    const client = await this.pool.connect();
     try {
-      const fromRow = this.db
-        .prepare(
-          'SELECT id, account_number, holder_name, email, balance_cents FROM accounts WHERE id = ?',
-        )
-        .get(fromAccountId);
+      await client.query('BEGIN');
 
+      // Resolve recipient account ID before acquiring row locks
+      let resolvedToId = toAccountId ?? null;
+      if (resolvedToId === null && recipientIdentifier) {
+        const clean = String(recipientIdentifier).trim();
+        const { rows: foundRows } = await client.query(
+          'SELECT id FROM accounts WHERE LOWER(email) = LOWER($1) OR account_number = $1 LIMIT 1',
+          [clean],
+        );
+        if (foundRows.length > 0) {
+          resolvedToId = foundRows[0].id;
+        }
+      }
+
+      if (!resolvedToId) {
+        throw new NotFoundError('Recipient account not found.');
+      }
+
+      if (resolvedToId === fromAccountId) {
+        throw new ValidationError('Source and destination accounts must be different.');
+      }
+
+      // Deterministic ascending lock order prevents deadlocks under concurrent transfers
+      const lockIds = [fromAccountId, resolvedToId].sort((a, b) => a - b);
+      const { rows: lockedRows } = await client.query(
+        `SELECT id, account_number, holder_name, email, balance_cents
+         FROM accounts
+         WHERE id = ANY($1::int[])
+         ORDER BY id ASC
+         FOR UPDATE`,
+        [lockIds],
+      );
+
+      const fromRow = lockedRows.find((r) => r.id === fromAccountId);
       if (!fromRow) {
         throw new NotFoundError(`Source account #${fromAccountId} not found.`);
       }
 
-      let toRow;
-      if (toAccountId !== undefined && toAccountId !== null) {
-        toRow = this.db
-          .prepare(
-            'SELECT id, account_number, holder_name, email, balance_cents FROM accounts WHERE id = ?',
-          )
-          .get(toAccountId);
-      } else if (recipientIdentifier) {
-        const clean = String(recipientIdentifier).trim();
-        toRow = this.db
-          .prepare(
-            'SELECT id, account_number, holder_name, email, balance_cents FROM accounts WHERE LOWER(email) = LOWER(?) OR account_number = ?',
-          )
-          .get(clean, clean);
-      }
-
+      const toRow = lockedRows.find((r) => r.id === resolvedToId);
       if (!toRow) {
         throw new NotFoundError('Recipient account not found.');
       }
 
-      if (toRow.id === fromRow.id) {
-        throw new ValidationError('Source and destination accounts must be different.');
-      }
+      const senderBalanceCents = Number(fromRow.balance_cents);
+      const recipientBalanceCents = Number(toRow.balance_cents);
 
-      if (fromRow.balance_cents < amountCents) {
-        const available = (fromRow.balance_cents / 100).toFixed(2);
+      if (senderBalanceCents < amountCents) {
+        const available = (senderBalanceCents / 100).toFixed(2);
         const requested = (amountCents / 100).toFixed(2);
         throw new InsufficientFundsError(
           `Insufficient balance. Available: $${available}, Requested: $${requested}.`,
         );
       }
 
-      const newSenderBalance = fromRow.balance_cents - amountCents;
-      const newRecipientBalance = toRow.balance_cents + amountCents;
+      const newSenderBalance = senderBalanceCents - amountCents;
+      const newRecipientBalance = recipientBalanceCents + amountCents;
 
-      this.db
-        .prepare('UPDATE accounts SET balance_cents = ? WHERE id = ?')
-        .run(newSenderBalance, fromRow.id);
+      const senderUpdate = await client.query(
+        'UPDATE accounts SET balance_cents = $1 WHERE id = $2',
+        [newSenderBalance, fromRow.id],
+      );
+      if (senderUpdate.rowCount !== 1) {
+        throw new Error(`Expected 1 updated sender row, got ${senderUpdate.rowCount}`);
+      }
 
-      this.db
-        .prepare('UPDATE accounts SET balance_cents = ? WHERE id = ?')
-        .run(newRecipientBalance, toRow.id);
+      const recipientUpdate = await client.query(
+        'UPDATE accounts SET balance_cents = $1 WHERE id = $2',
+        [newRecipientBalance, toRow.id],
+      );
+      if (recipientUpdate.rowCount !== 1) {
+        throw new Error(`Expected 1 updated recipient row, got ${recipientUpdate.rowCount}`);
+      }
 
-      const txInsert = this.db
-        .prepare(
-          `INSERT INTO transactions (reference_id, type, from_account_id, to_account_id, amount_cents, sender_balance_after_cents, recipient_balance_after_cents, description)
-           VALUES (?, 'TRANSFER', ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
+      const { rows: txInsertRows } = await client.query(
+        `INSERT INTO transactions (
+           reference_id, type, from_account_id, to_account_id, amount_cents,
+           sender_balance_after_cents, recipient_balance_after_cents, description
+         )
+         VALUES ($1, 'TRANSFER', $2, $3, $4, $5, $6, $7)
+         RETURNING id`,
+        [
           generateReferenceId(),
           fromRow.id,
           toRow.id,
@@ -363,64 +412,68 @@ export class BankService {
           newSenderBalance,
           newRecipientBalance,
           note,
-        );
+        ],
+      );
 
-      const txId = Number(txInsert.lastInsertRowid);
-      this.db.exec('COMMIT');
+      const txId = txInsertRows[0].id;
+      await client.query('COMMIT');
 
-      const transactionRow = this.db
-        .prepare(`${TRANSACTION_SELECT_SQL} WHERE t.id = ?`)
-        .get(txId);
+      const { rows: txRows } = await this.pool.query(
+        `${TRANSACTION_SELECT_SQL} WHERE t.id = $1`,
+        [txId],
+      );
 
       return {
-        transaction: mapTransaction(transactionRow, fromRow.id),
-        fromAccount: this.getAccountById(fromRow.id),
+        transaction: mapTransaction(txRows[0], fromRow.id),
+        fromAccount: await this.getAccountById(fromRow.id),
         toAccount: {
           id: toRow.id,
           accountNumber: toRow.account_number,
           holderName: toRow.holder_name,
         },
-        transactions: this.listTransactions(fromRow.id),
+        transactions: await this.listTransactions(fromRow.id),
       };
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => {});
       throw error;
+    } finally {
+      client.release();
     }
   }
 
-  seedDemoDataIfEmpty() {
-    const countRow = this.db.prepare('SELECT COUNT(*) AS count FROM accounts').get();
-    if (countRow.count > 0) {
+  async seedDemoDataIfEmpty() {
+    const { rows } = await this.pool.query('SELECT COUNT(*)::int AS count FROM accounts');
+    if (rows[0].count > 0) {
       return;
     }
 
-    const { account: alice } = this.registerAccount({
+    const { account: alice } = await this.registerAccount({
       holderName: 'Alice Johnson',
       email: 'alice@vaultflow.dev',
       password: 'Password123!',
       initialBalance: 5000,
     });
-    const { account: bob } = this.registerAccount({
+    const { account: bob } = await this.registerAccount({
       holderName: 'Bob Martinez',
       email: 'bob@vaultflow.dev',
       password: 'Password123!',
       initialBalance: 2500,
     });
-    const { account: carol } = this.registerAccount({
+    const { account: carol } = await this.registerAccount({
       holderName: 'Carol Chen',
       email: 'carol@vaultflow.dev',
       password: 'Password123!',
       initialBalance: 1200,
     });
 
-    this.transferMoney({
+    await this.transferMoney({
       fromAccountId: alice.id,
       toAccountId: bob.id,
       amount: 350,
       description: 'Monthly rent split',
     });
 
-    this.transferMoney({
+    await this.transferMoney({
       fromAccountId: bob.id,
       toAccountId: carol.id,
       amount: 125.5,

@@ -1,16 +1,35 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vaultflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vaultflow}
+      POSTGRES_DB: ${POSTGRES_DB:-vaultflow}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vaultflow} -d ${POSTGRES_DB:-vaultflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   backend:
     build:
       context: ./backend
     ports:
       - "3001:3001"
     environment:
+      NODE_ENV: production
       PORT: 3001
-      DATABASE_PATH: /app/data/bank.db
-      JWT_SECRET: ${JWT_SECRET:-vaultflow-dev-secret}
-      SEED_DEMO: "true"
-    volumes:
-      - bank_data:/app/data
+      DATABASE_URL: postgresql://${POSTGRES_USER:-vaultflow}:${POSTGRES_PASSWORD:-vaultflow}@postgres:5432/${POSTGRES_DB:-vaultflow}
+      JWT_SECRET: ${JWT_SECRET:-vaultflow-docker-local-secret-12345}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      SEED_DEMO: ${SEED_DEMO:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   frontend:
     build:
@@ -21,4 +40,4 @@ services:
       - backend
 
 volumes:
-  bank_data:
+  postgres_data:

@@ -1,3 +1,9 @@
+databases:
+  - name: vaultflow-db
+    plan: free
+    databaseName: vaultflow
+    user: vaultflow
+
 services:
   - type: web
     name: vaultflow-banking-system
@@ -6,9 +12,17 @@ services:
     buildCommand: npm run install:all && npm run build
     startCommand: npm start
     envVars:
+      - key: NODE_ENV
+        value: production
       - key: NODE_VERSION
         value: "24"
-      - key: SEED_DEMO
+      - key: DATABASE_URL
+        fromDatabase:
+          name: vaultflow-db
+          property: connectionString
+      - key: PGSSL
         value: "true"
+      - key: SEED_DEMO
+        value: "false"
       - key: JWT_SECRET
         generateValue: true

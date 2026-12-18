@@ -8,14 +8,14 @@ const depositSchema = z.object({
 
 export function createDepositController(bankService) {
   return {
-    depositMoney(req, res, next) {
+    async depositMoney(req, res, next) {
       try {
         const parsed = depositSchema.safeParse(req.body);
         if (!parsed.success) {
           const message = parsed.error.errors.map((e) => e.message).join('; ');
           throw new ValidationError(message);
         }
-        const result = bankService.depositMoney({
+        const result = await bankService.depositMoney({
           accountId: req.user.accountId,
           amount: parsed.data.amount,
           description: parsed.data.description,

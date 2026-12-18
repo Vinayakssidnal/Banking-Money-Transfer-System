@@ -14,14 +14,14 @@ const transferSchema = z
 
 export function createTransferController(bankService) {
   return {
-    transferMoney(req, res, next) {
+    async transferMoney(req, res, next) {
       try {
         const parsed = transferSchema.safeParse(req.body);
         if (!parsed.success) {
           const message = parsed.error.errors.map((e) => e.message).join('; ');
           throw new ValidationError(message);
         }
-        const result = bankService.transferMoney({
+        const result = await bankService.transferMoney({
           fromAccountId: req.user.accountId,
           toAccountId: parsed.data.toAccountId,
           recipientIdentifier: parsed.data.recipientIdentifier,

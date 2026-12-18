@@ -1,6 +1,6 @@
 # VaultFlow — Banking Money Transfer System
 
-A production-grade banking and money transfer web application built with **Node.js (v24) + Express.js**, **SQLite (`node:sqlite`)**, and **React 19 + Vite + Tailwind CSS**, engineered for atomic money transfers, strict overdraft protection, and clean separation of `backend/` and `frontend/`.
+A production-grade banking and money transfer web application built with **Node.js (v24) + Express.js**, **PostgreSQL 16 (`pg`)**, and **React 19 + Vite + Tailwind CSS**, engineered for atomic money transfers, deadlock-free `SELECT ... FOR UPDATE` locking, strict overdraft protection, and clean separation of `backend/` and `frontend/`.
 
 ---
 
@@ -9,7 +9,7 @@ A production-grade banking and money transfer web application built with **Node.
 - **User Authentication & Personal Bank Account:** Register (`/api/auth/register`) to automatically provision a 12-digit personal bank account with an optional opening deposit, or sign in (`/api/auth/login`) with `scrypt` password hashing and HMAC-signed Bearer tokens. Includes 1-click **Quick Demo Login** buttons (`Alice`, `Bob`, `Carol`, password `Password123!`).
 - **Personal Dashboard:** Displays **Overall Balance** (with copyable 12-digit account number), **Monthly Spent** (current calendar month outgoing transfers), **Quick Actions** (**Add Money** and **Send Money** modals), and **Transaction History**.
 - **Add Money (`POST /api/deposits`):** Credits the authenticated user's account atomically and records a `DEPOSIT` ledger entry with `balanceAfter`.
-- **Send Money (`POST /api/transfers`):** Derives `fromAccountId` strictly from the authenticated user's token, resolves the recipient by **email or 12-digit account number**, blocks self-transfers (`400`) and overdrafts (`422 INSUFFICIENT_FUNDS`), and executes inside an atomic SQLite `BEGIN IMMEDIATE ... COMMIT` transaction.
+- **Send Money (`POST /api/transfers`):** Derives `fromAccountId` strictly from the authenticated user's token, resolves the recipient by **email or 12-digit account number**, blocks self-transfers (`400`) and overdrafts (`422 INSUFFICIENT_FUNDS`), and executes inside a PostgreSQL `BEGIN ... COMMIT` transaction with deterministic ascending-ID `SELECT ... FOR UPDATE` row locks.
 - **Ledger Filtering & CSV Export:** Filter transaction history by direction (`ALL`, `DEPOSIT`, `CREDIT`, `DEBIT`) and export rows to CSV.
 
 ---
@@ -19,8 +19,8 @@ A production-grade banking and money transfer web application built with **Node.
 | Layer | Technology |
 |---|---|
 | Frontend (`frontend/`) | React 19, Vite, JavaScript/JSX, Tailwind CSS v4, Lucide Icons |
-| Backend (`backend/`) | Node.js 24, Express.js, JavaScript (ESM), Zod, Helmet, CORS |
-| Database | SQLite via built-in `node:sqlite` (`DatabaseSync`) with WAL mode, integer-cents accounting, and `CHECK (balance_cents >= 0)` |
+| Backend (`backend/`) | Node.js 24, Express.js, JavaScript (ESM), `pg`, Zod, Helmet, CORS |
+| Database | PostgreSQL 16 (`pg` connection pool, `BIGINT` integer-cents accounting, `CHECK` constraints, `SELECT ... FOR UPDATE` row locks) |
 | Testing | Node.js built-in test runner (`node --test`) + Supertest |
 
 ```text
@@ -29,11 +29,11 @@ Banking-Money-Transfer-System/
 │   ├── src/
 │   │   ├── controllers/         # auth, account, deposit, transaction, transfer
 │   │   ├── routes/              # Express Router modules
-│   │   ├── services/            # BankService (atomic SQLite transactions)
+│   │   ├── services/            # BankService (atomic PostgreSQL transactions)
 │   │   ├── middleware/          # requireAuth, errorHandler
 │   │   ├── utils/               # scrypt password hashing & HMAC token utils
 │   │   ├── app.js               # Express app factory
-│   │   ├── db.js                # SQLite schema & initialization
+│   │   ├── db.js                # PostgreSQL pool & schema initialization
 │   │   └── index.js             # Server entry point
 │   ├── tests/bank.test.js       # Integration test suite
 │   ├── Dockerfile
@@ -55,12 +55,25 @@ Banking-Money-Transfer-System/
 ## Setup & Running Locally
 
 ### Prerequisites
-- **Node.js v22.5+ / v24+** (uses built-in `node:sqlite`)
+- **Node.js v22.5+ / v24+**
+- **PostgreSQL 16+** (local or via `docker compose up -d postgres`)
 - **npm 10+**
 
-### 1. Install Dependencies
+### 1. Start PostgreSQL & Configure Environment
+```bash
+docker compose up -d postgres
+```
+Set `DATABASE_URL=postgresql://vaultflow:vaultflow@localhost:5432/vaultflow` (see `.env.example`).
+
+### 2. Install Dependencies
 ```bash
 npm run install:all
+```
+
+### 3. Migrate Existing SQLite Data (Optional)
+If upgrading from an existing SQLite `bank.db`, migrate all accounts and transactions idempotently:
+```bash
+npm --prefix backend run migrate:sqlite -- --sqlite ./data/bank.db
 ```
 
 ### 2. Run in Development Mode
@@ -138,11 +151,23 @@ curl -s -X POST http://localhost:3001/api/transfers \
 
 ---
 
-## Deployment
+## Security & Transactional Integrity
+
+- **Password & Token Security:** `crypto.scryptSync` per-user salted password hashing, `crypto.timingSafeEqual` verification, and HMAC-SHA256 signed Bearer tokens with 24-hour expiration. In `NODE_ENV=production`, startup fails fast unless `JWT_SECRET` is set to a strong non-placeholder secret (`>= 16` chars).
+- **Rate Limiting & Headers:** In-memory sliding-window rate limiter on `/api/auth/register` and `/api/auth/login` (`429 RATE_LIMIT_EXCEEDED`), Helmet security headers, and strict `CORS_ORIGIN` enforcement in production.
+- **Deadlock-Free ACID Transfers:** `transferMoney` acquires a `pg` client, executes `BEGIN`, locks both accounts in ascending ID order (`SELECT ... FOR UPDATE`), validates balances, asserts `rowCount === 1` on both debit/credit updates, inserts the ledger record, and executes `COMMIT` (or `ROLLBACK` on any error).
+
+---
+
+## Repository & Deployment
+
+- **GitHub Repository:** https://github.com/Vinayakssidnal/Banking-Money-Transfer-System
+- **Live Application URL:** _Pending Render authorization/deploy (ready via `render.yaml`)_
 
 ### Render (uses `render.yaml`)
 - **Build Command:** `npm run install:all && npm run build`
 - **Start Command:** `npm start`
+- **Environment Variables:** `NODE_ENV=production`, `DATABASE_URL` (from Render PostgreSQL), `PGSSL=true`, `SEED_DEMO=false`, `JWT_SECRET` (auto-generated), optional `CORS_ORIGIN`.
 
 ### Docker Compose
 ```bash

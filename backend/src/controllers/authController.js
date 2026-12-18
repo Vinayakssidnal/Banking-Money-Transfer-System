@@ -15,38 +15,40 @@ const loginSchema = z.object({
 
 export function createAuthController(bankService) {
   return {
-    register(req, res, next) {
+    async register(req, res, next) {
       try {
         const parsed = registerSchema.safeParse(req.body);
         if (!parsed.success) {
           const message = parsed.error.errors.map((e) => e.message).join('; ');
           throw new ValidationError(message);
         }
-        const result = bankService.registerAccount(parsed.data);
+        const result = await bankService.registerAccount(parsed.data);
         res.status(201).json(result);
       } catch (err) {
         next(err);
       }
     },
 
-    login(req, res, next) {
+    async login(req, res, next) {
       try {
         const parsed = loginSchema.safeParse(req.body);
         if (!parsed.success) {
           const message = parsed.error.errors.map((e) => e.message).join('; ');
           throw new ValidationError(message);
         }
-        const result = bankService.login(parsed.data);
+        const result = await bankService.login(parsed.data);
         res.json(result);
       } catch (err) {
         next(err);
       }
     },
 
-    me(req, res, next) {
+    async me(req, res, next) {
       try {
-        const account = bankService.getAccountById(req.user.accountId);
-        const transactions = bankService.listTransactions(req.user.accountId);
+        const [account, transactions] = await Promise.all([
+          bankService.getAccountById(req.user.accountId),
+          bankService.listTransactions(req.user.accountId),
+        ]);
         res.json({ account, transactions });
       } catch (err) {
         next(err);
