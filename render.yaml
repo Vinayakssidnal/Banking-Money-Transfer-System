@@ -23,6 +23,6 @@ services:
       - key: PGSSL
         value: "true"
       - key: SEED_DEMO
-        value: "false"
+        value: "true"
       - key: JWT_SECRET
         generateValue: true
